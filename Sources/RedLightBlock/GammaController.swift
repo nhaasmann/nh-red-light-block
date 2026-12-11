@@ -1,8 +1,9 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import RedLightCore
 
-/// Writes per-channel gamma formulas to every active display and reads them back.
+/// Writes per-channel gamma formulas to every non-excluded active display and reads them back.
 /// The window server restores the tables itself when this process exits.
 final class GammaController {
     struct Readback {
@@ -10,7 +11,14 @@ final class GammaController {
         let last: ColorGains
     }
 
+    struct DisplayInfo: Identifiable, Equatable {
+        let id: CGDirectDisplayID
+        let name: String
+        let isMain: Bool
+    }
+
     private(set) var lastApplied: ColorGains?
+    private(set) var lastExcluded: Set<UInt32> = []
 
     static func activeDisplays() -> [CGDirectDisplayID] {
         var count: UInt32 = 0
@@ -20,17 +28,37 @@ final class GammaController {
         return Array(ids.prefix(Int(count)))
     }
 
-    /// Applies `gains`. Skips the call when unchanged unless `force` is set.
-    /// Returns nil when skipped, otherwise whether the readback matched on all displays.
+    @MainActor
+    static func connectedDisplays() -> [DisplayInfo] {
+        let mainID = CGMainDisplayID()
+        return NSScreen.screens.compactMap { screen in
+            guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else {
+                return nil
+            }
+            return DisplayInfo(id: id, name: screen.localizedName, isMain: id == mainID)
+        }
+    }
+
+    /// Applies `gains` to all active displays not in `excluded`.
+    /// Skips the call when unchanged unless `force` is set.
+    /// Returns nil when skipped, otherwise whether the readback matched on all filtered displays.
     @discardableResult
-    func apply(_ gains: ColorGains, force: Bool) -> Bool? {
-        if !force, let last = lastApplied, last == gains { return nil }
+    func apply(_ gains: ColorGains, excluded: Set<UInt32> = [], force: Bool) -> Bool? {
+        if !force, let last = lastApplied, last == gains, lastExcluded == excluded { return nil }
         lastApplied = gains
+        lastExcluded = excluded
         if gains.isNeutral {
             CGDisplayRestoreColorSyncSettings()
             return true
         }
-        for id in Self.activeDisplays() {
+        let all = Self.activeDisplays()
+        let filtered = all.filter { !excluded.contains($0) }
+        // Restore genuine ColorSync calibration on excluded reference monitors if exclusion changed,
+        // then write gamma formulas strictly to non-excluded displays.
+        if !excluded.isEmpty {
+            CGDisplayRestoreColorSyncSettings()
+        }
+        for id in filtered {
             CGSetDisplayTransferByFormula(
                 id,
                 0, CGGammaValue(gains.r), 1,
@@ -38,7 +66,8 @@ final class GammaController {
                 0, CGGammaValue(gains.b), 1
             )
         }
-        return Self.verify(gains)
+        if filtered.isEmpty { return true }
+        return Self.verify(gains, displays: filtered)
     }
 
     func restore() {
@@ -49,8 +78,8 @@ final class GammaController {
     /// Invalidate the cache so the next apply always writes.
     func invalidate() { lastApplied = nil }
 
-    static func readBack() -> [Readback] {
-        activeDisplays().compactMap { id in
+    static func readBack(displays: [CGDirectDisplayID]? = nil) -> [Readback] {
+        (displays ?? activeDisplays()).compactMap { id in
             let n = 256
             var r = [CGGammaValue](repeating: 0, count: n)
             var g = [CGGammaValue](repeating: 0, count: n)
@@ -64,9 +93,9 @@ final class GammaController {
         }
     }
 
-    /// True when every display's last table sample is close to the requested gains.
-    static func verify(_ gains: ColorGains) -> Bool {
-        let rb = readBack()
+    /// True when every filtered display's last table sample is close to the requested gains.
+    static func verify(_ gains: ColorGains, displays: [CGDirectDisplayID]? = nil) -> Bool {
+        let rb = readBack(displays: displays)
         return !rb.isEmpty && rb.allSatisfy { $0.last.isClose(to: gains, tolerance: 0.02) }
     }
 }

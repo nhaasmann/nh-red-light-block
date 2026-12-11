@@ -1,61 +1,42 @@
-<p align="center"><img src="docs/nh-icon.png" width="72" alt="NH Private Health Office">&nbsp;&nbsp;<img src="docs/icon.png" width="72" alt="NH Red Light Block app icon"></p>
+<p align="center"><img src="docs/nh-icon.png" width="72" alt="NH Private Health Office">&nbsp;&nbsp;<img src="Resources/icon_512.png" width="72" alt="NH Lichtschutz app icon"></p>
 
-# NH Red Light Block
+# NH Lichtschutz (v2)
 
-A tiny macOS menu-bar app from the NH Private Health Office. It removes blue and green light from your display at night, so your screen glows red only, and gives you your full screen back in the morning.
+A native macOS menu-bar app from the **NH Private Health Office** (companion to **NH Lichttakt**). It removes blue and green light from your display at night so only the red channel remains, and restores your full screen automatically in the morning.
 
-**[Download for Mac](https://github.com/nhaasmann/nh-red-light-block/releases/latest/download/NH-Red-Light-Block.dmg)** · [Website](https://nhaasmann.github.io/nh-red-light-block/)
+## What's new in v2
 
-## What it does
-
-- **Red only at night.** Warm filters such as Night Shift leave green in. This sets the green and blue channels to zero, leaving the red primary, which the body clock's photoreceptor (melanopsin, peak near 480 nm) barely responds to.
-- **Follows your sun.** Amber from 30 minutes before sunset, red from two hours before bedtime until you wake, unfiltered in the morning. Sunset comes from your location, worked out on your Mac.
-- **One slider.** Manual mode sets any strength between unfiltered and red only. Control + Option + Command + R switches the filter off and on.
-- **Live spectrum chart.** Settings shows an estimate of the light your screen is emitting. It is computed from the live channel output, the display's colour profile and approximate panel emission peaks. It is a model, not a sensor measurement.
-
-## Install
-
-**Option 1: download.** Open the DMG and drag the app to Applications, then open it.
-
-The app is not notarised by Apple, so the first time macOS says "Apple could not verify NH Red Light Block". Click **Done** (not Move to Bin), open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. You only do this once.
-
-**Option 2: one line in Terminal.** This downloads, installs and opens the app without the warning:
-
-```bash
-curl -fsSL https://nhaasmann.github.io/nh-red-light-block/install.sh | sh
-```
-
-Then click the sun or moon in the menu bar. In Settings, click Use My Location and set your wake time and bedtime.
-
-Needs macOS 14 or newer. Nothing leaves your Mac. Quitting the app restores normal colour.
-
-## Honest limits
-
-- A display cannot add blue light, so the morning mode is an unfiltered, slightly cooler screen. Real morning light comes from outdoors.
-- The filter uses the display gamma table. On some macOS 26 setups (reported on M5 Pro/Max, and with HDR plus auto-brightness) the system ignores it. The app checks and warns if the filter did not take.
-- This is a wellness tool, not medical advice.
+- **NH Unified Chamber Apple-Glow Icon** — rendered with `NHIconEngine` v3.0.0 (`emblem: 'lichtschutz'`, `atmosphere: 'crimson'`).
+- **NH Portal ("the mix") macOS UI** — smoked-glass circadian status card, live melanopic reduction readout, quick presets (`Day` / `Amber` / `Red Only`), 60 fps transitions, and a clean 3-tab Settings window (*Spectrum*, *Schedule*, *Displays*).
+- **Multi-display exclusion** — exclude colour-critical reference monitors while filtering all other displays.
+- **Automatic overlay fallback** — if macOS HDR / auto-brightness ignores hardware gamma tables, a click-through overlay fallback activates automatically.
+- **Bilingual (DE / EN)** — follows macOS language automatically or switches in Settings.
+- **German Lead-Magnet Site (`web/`)** — Next.js app in the NH Portal visual system for `lichtschutz.nickhaasmann.com` with email-gated Mac download (Supabase + Resend).
 
 ## Build from source
 
-Requires Xcode command line tools (Swift 6).
-
-```bash
-swift test
-```
+Requires Xcode Command Line Tools (Swift 6) on macOS 14+:
 
 ```bash
 ./build.sh
 ```
 
-The build writes `dist/NH Red Light Block.app` and `dist/NH Red Light Block.dmg`.
+Writes `dist/NH Lichtschutz.app` and `dist/NH-Lichtschutz.dmg`. To sign with a Developer ID certificate:
 
-- `Sources/RedLightCore`: sunrise/sunset maths and the schedule, unit tested
-- `Sources/RedLightBlock`: the menu-bar app (SwiftUI)
-- `docs/`: the website
-- `PLAN.md`: original design notes
+```bash
+DEVELOPER_ID="Developer ID Application: ..." ./build.sh
+```
+
+## Lead-magnet site (`web/`)
+
+```bash
+cd web && npm install && npm run build
+```
+
+See `web/supabase/lead_magnet_downloads.sql` for the leads table schema. Real Resend emails are off by default (`RESEND_SEND_ENABLED=true` required in production).
 
 ## Credits
 
-Made by Nick Haasmann, NH Private Health Office. Schedule timing follows the light-timing guidance on calibrate.day and Brown et al. 2022 (PLOS Biology).
+Made by Nick Haasmann, **NH Private Health Office**. Schedule timing follows Brown et al. 2022 (*PLOS Biology*) and CIE S 026.
 
-© 2026 NH Private Health Office. All rights reserved. Fonts on the website (Inter, Newsreader) are used under the SIL Open Font License; see `docs/fonts`.
+© 2026 NH Private Health Office. All rights reserved.

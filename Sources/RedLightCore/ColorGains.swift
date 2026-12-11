@@ -53,6 +53,15 @@ public struct ColorGains: Equatable, Sendable, CustomStringConvertible {
 
     public var isNeutral: Bool { isClose(to: .neutral, tolerance: 0.0005) }
 
+    /// Estimated melanopic light output (0...100%) relative to an unfiltered display,
+    /// using linearized per-channel luminance (~gain^2.2) weighted by melanopsin sensitivity.
+    public var melanopicPercent: Double {
+        let linR = pow(min(max(r, 0), 1), 2.2)
+        let linG = pow(min(max(g, 0), 1), 2.2)
+        let linB = pow(min(max(b, 0), 1), 2.2)
+        return (0.01 * linR + 0.37 * linG + 0.62 * linB) * 100.0
+    }
+
     public var description: String {
         String(format: "R %.2f  G %.2f  B %.2f", r, g, b)
     }
