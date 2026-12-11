@@ -26,6 +26,22 @@ public enum Phase: String, Sendable {
     }
 }
 
+public enum AppLanguage: String, CaseIterable, Sendable {
+    case system, de, en
+}
+
+public enum FilterPreset: String, CaseIterable, Sendable {
+    case day, amber, redOnly
+
+    public var level: Double {
+        switch self {
+        case .day: return 0.0
+        case .amber: return 0.5
+        case .redOnly: return 1.0
+        }
+    }
+}
+
 public struct Settings: Equatable, Sendable {
     /// Minutes after local midnight.
     public var wakeMinutes: Int
@@ -37,6 +53,12 @@ public struct Settings: Equatable, Sendable {
     public var manualLevel: Double = 1.0
     public var latitude: Double?
     public var longitude: Double?
+    /// Display IDs excluded from filtering (e.g. colour-calibrated external monitors).
+    public var excludedDisplayIDs: Set<UInt32> = []
+    /// Automatically activate a click-through multiply overlay if macOS ignores the hardware gamma table.
+    public var overlayFallbackEnabled: Bool = true
+    /// UI language preference (system auto-detect, German, or English).
+    public var language: AppLanguage = .system
 
     public init(
         wakeMinutes: Int = 6 * 60 + 30,
@@ -44,7 +66,10 @@ public struct Settings: Equatable, Sendable {
         redLevel: Double = 1.0,
         morningBoost: Bool = true,
         latitude: Double? = nil,
-        longitude: Double? = nil
+        longitude: Double? = nil,
+        excludedDisplayIDs: Set<UInt32> = [],
+        overlayFallbackEnabled: Bool = true,
+        language: AppLanguage = .system
     ) {
         self.wakeMinutes = wakeMinutes
         self.bedtimeMinutes = bedtimeMinutes
@@ -52,6 +77,9 @@ public struct Settings: Equatable, Sendable {
         self.morningBoost = morningBoost
         self.latitude = latitude
         self.longitude = longitude
+        self.excludedDisplayIDs = excludedDisplayIDs
+        self.overlayFallbackEnabled = overlayFallbackEnabled
+        self.language = language
     }
 
     public var hasLocation: Bool { latitude != nil && longitude != nil }

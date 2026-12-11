@@ -1,18 +1,16 @@
 #!/bin/bash
-# Builds dist/NH Red Light Block.app (release, ad-hoc signed) and dist/NH Red Light Block.dmg.
+# Builds dist/NH Lichtschutz.app (release, ad-hoc or Developer ID signed) and dist/NH-Lichtschutz.dmg.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-APP="dist/NH Red Light Block.app"
-DMG="dist/NH Red Light Block.dmg"
+APP="dist/NH Lichtschutz.app"
+DMG="dist/NH-Lichtschutz.dmg"
 
 swift build -c release
 BIN="$(swift build -c release --show-bin-path)/RedLightBlock"
 
-# App icon: NH brand SVG -> .icns
-if [ ! -f Resources/AppIcon.icns ] || [ Scripts/make_icon.py -nt Resources/AppIcon.icns ]; then
-  python3 Scripts/make_icon.py
-  swift Scripts/svg2png.swift Resources/brand/AppIcon.svg Resources/icon_1024.png 1024
+# App icon: NH Unified Chamber Apple-glow .icns (already rendered via Scripts/render_lichtschutz_icon.mjs)
+if [ ! -f Resources/AppIcon.icns ] && [ -f Resources/icon_1024.png ]; then
   SET="$(mktemp -d)/AppIcon.iconset"; mkdir -p "$SET"
   for s in 16 32 128 256 512; do
     sips -z $s $s Resources/icon_1024.png --out "$SET/icon_${s}x${s}.png" >/dev/null
@@ -25,13 +23,19 @@ rm -rf dist; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/RedLightBlock"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-codesign --force --sign - "$APP"
+
+SIGN_ID="${DEVELOPER_ID:--}"
+if [ "$SIGN_ID" = "-" ]; then
+  codesign --force --sign - "$APP"
+else
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP"
+fi
 codesign --verify --verbose "$APP"
 
 # Disk image: the app next to an Applications shortcut, for drag-to-install.
-STAGE="$(mktemp -d)/NH Red Light Block"; mkdir -p "$STAGE"
+STAGE="$(mktemp -d)/NH Lichtschutz"; mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname "NH Red Light Block" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+hdiutil create -volname "NH Lichtschutz" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 echo "Built $(pwd)/$APP"
 echo "Built $(pwd)/$DMG"

@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>NH icon export harness</title>
+<script src="nh-icon-engine.js"></script>
+<script>
+  // Used by export.mjs through the DevTools protocol. Returns a PNG data URL.
+  window.renderPNG = function (size, opts) {
+    var c = document.createElement('canvas');
+    c.width = size; c.height = size;
+    NHIconEngine.renderIcon(c.getContext('2d'), size, opts);
+    return c.toDataURL('image/png');
+  };
+</script>

@@ -10,6 +10,7 @@ enum Store {
     static let wake = "wakeMinutes", bed = "bedtimeMinutes", red = "redLevel", boost = "morningBoost"
     static let manual = "manualLevel"
     static let lat = "latitude", lon = "longitude", mode = "mode", pausedUntil = "pausedUntil"
+    static let excluded = "excludedDisplayIDs", overlayFallback = "overlayFallbackEnabled", lang = "appLanguage"
 
     static func loadSettings() -> Settings {
         var s = Settings()
@@ -21,6 +22,15 @@ enum Store {
         if d.object(forKey: lat) != nil, d.object(forKey: lon) != nil {
             s.latitude = d.double(forKey: lat)
             s.longitude = d.double(forKey: lon)
+        }
+        if let arr = d.array(forKey: excluded) as? [NSNumber] {
+            s.excludedDisplayIDs = Set(arr.map { $0.uint32Value })
+        }
+        if d.object(forKey: overlayFallback) != nil {
+            s.overlayFallbackEnabled = d.bool(forKey: overlayFallback)
+        }
+        if let raw = d.string(forKey: lang), let parsed = AppLanguage(rawValue: raw) {
+            s.language = parsed
         }
         return s
     }
@@ -36,6 +46,9 @@ enum Store {
         } else {
             d.removeObject(forKey: lat); d.removeObject(forKey: lon)
         }
+        d.set(Array(s.excludedDisplayIDs).map { NSNumber(value: $0) }, forKey: excluded)
+        d.set(s.overlayFallbackEnabled, forKey: overlayFallback)
+        d.set(s.language.rawValue, forKey: lang)
     }
 
     static func loadMode() -> Mode { Mode(rawValue: d.string(forKey: mode) ?? "") ?? .auto }
@@ -62,11 +75,14 @@ final class AppState: ObservableObject {
 
     @Published private(set) var result = ScheduleResult(phase: .day, gains: .neutral, nextChange: nil)
     @Published private(set) var gammaWarning: String?
+    @Published private(set) var usingOverlayFallback = false
+    @Published private(set) var connectedDisplays: [GammaController.DisplayInfo] = []
     @Published private(set) var locationMessage: String?
     @Published private(set) var launchAtLogin = false
     @Published private(set) var launchMessage: String?
 
     private let gamma = GammaController()
+    private let overlay = OverlayController()
     private let location = LocationProvider()
     private var timer: Timer?
     private var hotKey: HotKey?
@@ -78,11 +94,13 @@ final class AppState: ObservableObject {
         mode = Store.loadMode()
         pausedUntil = Store.loadPausedUntil()
         launchAtLogin = SMAppService.mainApp.status == .enabled
+        connectedDisplays = GammaController.connectedDisplays()
         start()
     }
 
     var effectiveMode: Mode { Store.effectiveMode(mode: mode, pausedUntil: pausedUntil, now: Date()) }
     var isPaused: Bool { pausedUntil.map { Date() < $0 } ?? false }
+    var lang: AppLanguage { settings.language }
 
     var menuBarSymbol: String {
         switch result.phase {
@@ -105,13 +123,19 @@ final class AppState: ObservableObject {
         ]
         for (center, name) in forceNames {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refresh(force: true) }
+                MainActor.assumeIsolated {
+                    self?.connectedDisplays = GammaController.connectedDisplays()
+                    self?.refresh(force: true)
+                }
             })
         }
         observers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.gamma.restore() }
+            MainActor.assumeIsolated {
+                self?.overlay.clear()
+                self?.gamma.restore()
+            }
         })
         for sig in [SIGINT, SIGTERM] {
             signal(sig, SIG_IGN)
@@ -157,13 +181,26 @@ final class AppState: ObservableObject {
         if mode != .manual { mode = .manual }
     }
 
-    // MARK: Smooth changes
+    func applyPreset(_ preset: FilterPreset) {
+        setFilterLevel(preset.level)
+    }
+
+    func toggleDisplayExcluded(_ id: CGDirectDisplayID) {
+        if settings.excludedDisplayIDs.contains(id) {
+            settings.excludedDisplayIDs.remove(id)
+        } else {
+            settings.excludedDisplayIDs.insert(id)
+        }
+        refresh(force: true)
+    }
+
+    // MARK: Smooth 60fps transitions
 
     private var shown: ColorGains?
     private var fadeTarget: ColorGains = .neutral
     private var fade: Timer?
 
-    /// Moves the display to `target` without a visible jump: large changes glide over about half a second.
+    /// Moves the display to `target` without a visible jump: large changes glide smoothly at 60fps.
     private func show(_ target: ColorGains, force: Bool) {
         fadeTarget = target
         guard let from = shown, !from.isClose(to: target, tolerance: 0.004) else {
@@ -174,14 +211,14 @@ final class AppState: ObservableObject {
         }
         if force { write(from, force: true) }
         guard fade == nil else { return }
-        fade = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+        fade = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.stepFade() }
         }
     }
 
     private func stepFade() {
         guard let from = shown else { return }
-        var next = ColorGains.lerp(from, fadeTarget, 0.22)
+        var next = ColorGains.lerp(from, fadeTarget, 0.14)
         if next.isClose(to: fadeTarget, tolerance: 0.004) {
             next = fadeTarget
             fade?.invalidate(); fade = nil
@@ -192,28 +229,64 @@ final class AppState: ObservableObject {
 
     private func write(_ gains: ColorGains, force: Bool) {
         if force { gamma.invalidate() }
-        if let ok = gamma.apply(gains, force: force) {
-            gammaWarning = ok ? nil
-                : "The display did not accept the colour filter (gamma readback mismatch). Known on some macOS 26 setups (M5 Pro/Max, HDR + auto-brightness)."
+        if let ok = gamma.apply(gains, excluded: settings.excludedDisplayIDs, force: force) {
+            if ok {
+                gammaWarning = nil
+                usingOverlayFallback = false
+                overlay.clear()
+            } else if settings.overlayFallbackEnabled && !gains.isNeutral {
+                usingOverlayFallback = true
+                gammaWarning = L10n.t(
+                    "Overlay-Fallback aktiv (macOS HDR-Gamma blockiert).",
+                    "Overlay fallback active (macOS HDR gamma blocked).",
+                    lang: lang
+                )
+                overlay.apply(gains, excluded: settings.excludedDisplayIDs)
+            } else {
+                usingOverlayFallback = false
+                overlay.clear()
+                gammaWarning = L10n.t(
+                    "Das Display hat den Hardware-Farbfilter abgelehnt (Gamma-Abweichung). Aktiviere den Overlay-Fallback in den Einstellungen.",
+                    "The display did not accept the colour filter (gamma readback mismatch). Enable Overlay Fallback in Settings.",
+                    lang: lang
+                )
+            }
+        } else if usingOverlayFallback {
+            overlay.apply(gains, excluded: settings.excludedDisplayIDs)
         }
     }
+
+    private var previousActiveMode: Mode = .auto
 
     func toggleOffAuto() {
         if mode == .off || isPaused {
             pausedUntil = nil
-            mode = .auto
+            mode = previousActiveMode
         } else {
+            previousActiveMode = mode
             mode = .off
         }
     }
 
     func pauseOneHour() {
+        if mode != .off { previousActiveMode = mode }
         pausedUntil = Date().addingTimeInterval(3600)
-        mode = .auto
+    }
+
+    func pauseUntilMorning() {
+        if mode != .off { previousActiveMode = mode }
+        let cal = Calendar.current
+        let now = Date()
+        let today = cal.startOfDay(for: now)
+        var wake = cal.date(bySettingHour: settings.wakeMinutes / 60, minute: settings.wakeMinutes % 60, second: 0, of: today) ?? now.addingTimeInterval(8 * 3600)
+        if wake <= now {
+            wake = cal.date(byAdding: .day, value: 1, to: wake) ?? now.addingTimeInterval(8 * 3600)
+        }
+        pausedUntil = wake
     }
 
     func useMyLocation() {
-        locationMessage = "Locating..."
+        locationMessage = L10n.t("Standort wird ermittelt…", "Locating…", lang: lang)
         location.requestOnce { [weak self] result in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -232,7 +305,11 @@ final class AppState: ObservableObject {
     func setManualLocation(lat: String, lon: String) {
         let clean = { (s: String) in Double(s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")) }
         guard let la = clean(lat), let lo = clean(lon), (-90...90).contains(la), (-180...180).contains(lo) else {
-            locationMessage = "Latitude must be -90...90 and longitude -180...180."
+            locationMessage = L10n.t(
+                "Breitengrad muss -90…90 und Längengrad -180…180 sein.",
+                "Latitude must be -90...90 and longitude -180...180.",
+                lang: lang
+            )
             return
         }
         settings.latitude = la
@@ -245,12 +322,17 @@ final class AppState: ObservableObject {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
             launchMessage = nil
         } catch {
-            launchMessage = "Could not change login item: \(error.localizedDescription) (move the app to /Applications and try again)."
+            launchMessage = L10n.t(
+                "Autostart konnte nicht geändert werden: \(error.localizedDescription) (App zuerst in /Applications verschieben).",
+                "Could not change login item: \(error.localizedDescription) (move the app to /Applications and try again).",
+                lang: lang
+            )
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
     func quit() {
+        overlay.clear()
         gamma.restore()
         NSApplication.shared.terminate(nil)
     }
